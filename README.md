@@ -123,6 +123,33 @@ Em ambos os casos, a API verifica assinatura, emissor, validade e destinatário 
 
 **Referências:** [Autenticação no ALB](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html), [validação de tokens Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html), [chamadas autenticadas no Cloud Run](https://docs.cloud.google.com/run/docs/authenticating/service-to-service) [validação do ID token do usuário](https://firebase.google.com/docs/auth/admin/verify-id-tokens) e [Row-Level Security no PostgreSQL](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
 
+### Observabilidade do RAG: Langfuse local, on-premises e na nuvem
+
+**O que existe hoje:** `rag.langfuse_smoke` verifica conectividade e envio de um trace sintético. No fluxo da aplicação, `rag.answer` registra duração e metadados operacionais, sem o texto do PDF, pergunta ou resposta. A decomposição por etapa, os painéis, os alertas e as avaliações abaixo são **propostos**, não configurados pelo repositório.
+
+| Ambiente | Traces e avaliação do RAG | Saúde da infraestrutura |
+| --- | --- | --- |
+| Desenvolvimento local | Langfuse self-hosted com Docker Compose, acessível por loopback; projeto de teste. | Logs da aplicação e dos containers; health checks da FastAPI. |
+| On-premises | Langfuse self-hosted em infraestrutura interna, com HTTPS, acesso restrito e projeto próprio para cada ambiente. Para operação permanente, planejar backups e alta disponibilidade conforme o ambiente; não tratar o Compose local como produção. | OpenTelemetry/Prometheus e Grafana, ou as ferramentas corporativas existentes. Monitorar também os serviços que sustentam o próprio Langfuse. |
+| AWS | Langfuse Cloud, com projeto e chaves do ambiente, ou Langfuse self-hosted na conta AWS se houver exigência de residência. | CloudWatch: ECS, balanceador, banco, fila e logs da FastAPI. |
+| Google Cloud | Langfuse Cloud, com projeto e chaves do ambiente, ou Langfuse self-hosted no projeto GCP se houver exigência de residência. | Cloud Monitoring e Cloud Logging: Cloud Run, banco, fila e logs da FastAPI. |
+
+A instrumentação de RAG é a mesma nos ambientes, desde que o servidor seja compatível com o SDK. Mudam o endpoint HTTPS de `LANGFUSE_BASE_URL` (loopback HTTP apenas no desenvolvimento local), as chaves e a configuração de rede. Não reutilizar credenciais entre ambientes.
+
+#### O que acompanhar no Langfuse
+
+| Fluxo | Traces e etapas propostas | O que observar |
+| --- | --- | --- |
+| Ingestão | `rag.ingest` com validação, extração, embeddings e indexação. | Tempo por etapa, taxa de falha, volume processado e versão do embedding. |
+| Pergunta e resposta | `rag.answer` com embeddings da consulta, `rag.retrieve` e `rag.generate`. | Latência p95 total e por etapa; falhas e timeouts; recuperação vazia; uso de tokens e custo quando informados pelo provedor ou calculáveis com tabela de preços conhecida. Custo do modelo não equivale ao custo total da nuvem. |
+| Qualidade | Dataset de PDFs sintéticos com perguntas, respostas e páginas esperadas. | Acerto da página recuperada e da resposta esperada em versões comparáveis. Ausência de erro técnico não mede qualidade da resposta. |
+
+Correlacionar os logs da FastAPI com o trace por um ID de requisição, e comparar resultados por ambiente e versão do aplicativo. Usar uma lista explícita de campos permitidos para a telemetria: por exemplo, duração, resultado, provedor/modelo e quantidade de páginas recuperadas. Não exportar nomes de arquivos, documentos, perguntas, respostas, chaves ou mensagens de exceção sem tratamento. Se adicionar instrumentação automática de modelos, confirmar que ela não captura entradas ou saídas.
+
+**Alertas e validação do piloto:** medir uma linha de base antes de fixar limiares. Começar com alerta de p95 e de volume de falhas, com janela e volume mínimo de amostras. Usar a ferramenta de infraestrutura para disponibilidade, CPU, memória, fila e falta de telemetria: não receber traces não prova que o RAG está saudável. Carregar um PDF sintético, conferir as etapas do trace e o mesmo ID nos logs, e verificar que a API continua respondendo se a exportação de traces estiver indisponível.
+
+**Referências:** [SDKs e compatibilidade](https://langfuse.com/docs/observability/sdk/overview), [métricas do Langfuse](https://langfuse.com/docs/metrics/overview) e [alertas](https://langfuse.com/docs/observability/features/alerts).
+
 ### Recomendações para um primeiro piloto
 
 - **AWS:** ECS/Fargate + RDS PostgreSQL com `pgvector` + S3 + Bedrock + Langfuse Cloud.
