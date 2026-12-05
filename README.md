@@ -150,6 +150,58 @@ Correlacionar os logs da FastAPI com o trace por um ID de requisição, e compar
 
 **Referências:** [SDKs e compatibilidade](https://langfuse.com/docs/observability/sdk/overview), [métricas do Langfuse](https://langfuse.com/docs/metrics/overview) e [alertas](https://langfuse.com/docs/observability/features/alerts).
 
+### Infraestrutura como código (Terraform)
+
+**Proposta, não implementada neste repositório.** Usar Terraform para reproduzir um ambiente por nuvem sem copiar configurações do console. Manter módulos AWS e GCP separados: a entrada é parecida (projeto, região, ambiente e orçamento), mas rede, IAM e serviços são diferentes.
+
+```text
+infra/
+  bootstrap/                       # estado remoto e identidade inicial do CI
+  aws/modules/                     # VPC, ECS/ALB, RDS, S3, IAM, logs e orçamento
+  gcp/modules/                     # rede, Cloud Run, Cloud SQL, GCS, IAM, logs e orçamento
+  environments/
+    aws/pilot/
+    gcp/pilot/
+```
+
+1. **Bootstrap e estado:** criar um backend remoto por conta/projeto e separar os estados por ambiente. Na AWS, S3 privado, versionado e criptografado, com `use_lockfile`; no GCP, Cloud Storage privado, versionado e com o bloqueio do backend GCS. Restringir leitura/escrita do estado à equipe responsável.
+2. **Implantação:** módulos declaram rede, identidades, execução, persistência e controles de custo. Referenciar as chaves de Bedrock/Vertex AI via identidades da carga e os segredos do Langfuse no gerenciador de segredos; não passar valores de chaves no código, estado ou planos. Criar os projetos do Langfuse Cloud separadamente e injetar só referências aos segredos na implantação.
+3. **CI e mudanças:** PR roda `terraform fmt -check` e `terraform validate`; `plan` com credenciais temporárias de escopo limitado apenas em execuções confiáveis. Revisar o plano e exigir aprovação explícita antes de `apply`. Não publicar o plano bruto como artefato público. Fixar versões de Terraform/provedores, versionar o arquivo de lock e marcar recursos com ambiente, aplicação e responsável pelos custos.
+4. **Após o apply:** migrações de banco e smoke test são passos separados. Conferir acesso autenticado, isolamento entre usuários e trace com PDF sintético antes de liberar tráfego. Documentar rollback de imagem, restauração de estado e destruição do piloto sem remover backups por engano.
+
+Referências: [backend S3](https://developer.hashicorp.com/terraform/language/backend/s3) e [backend GCS](https://developer.hashicorp.com/terraform/language/backend/gcs).
+
+### FinOps: estimativa do piloto e custo de operar
+
+**Estimativa de planejamento em USD, consultada em 04/12/2026, sem impostos, créditos ou descontos.** Referência: AWS `us-east-1` e GCP `us-central1` para infraestrutura; modelos usam as tarifas de referência indicadas abaixo. Não é cotação para o Brasil nem dimensionamento de produção. Supõe um piloto em zona única, sem alta disponibilidade no banco, com `pgvector` no próprio PostgreSQL, 20 GiB no banco e 1 GiB de PDFs. Carga mensal: 100 PDFs, 1.000 respostas, 2 milhões de tokens de entrada e 300 mil de saída na geração, e 1 milhão de tokens de embeddings. Dimensionar de novo com o tráfego medido.
+
+| Custo mensal de nuvem e SaaS | AWS | Google Cloud |
+| --- | ---: | ---: |
+| Execução | **US$ 36**: duas tarefas Linux/x86 de 0,5 vCPU e 1 GiB por 730 h. | **US$ 1,06** antes da franquia: cobrança por requisição, zero instâncias mínimas e hipótese de 40 mil vCPU-s + 40 mil GiB-s ativos nos dois serviços. Contabilizar o tempo ativo das sessões do Streamlit. |
+| Rede fixa | **US$ 49,28**: um ALB público (US$ 16,43) e um NAT Gateway (US$ 32,85) por 730 h, para a topologia com egress privado. | **Sem componente fixo adicional no cenário**: ingress autenticado padrão do Cloud Run e egress externo padrão. Se exigir balanceador dedicado, IAP via balanceador, Cloud NAT ou saída privada, recalcular. |
+| PostgreSQL e disco | **US$ 20–35** de reserva de planejamento para RDS Single-AZ pequeno + disco; confirmar classe e SKU no calculador. | **US$ 52,71**: Cloud SQL com 1 vCPU, 3,75 GiB e 20 GiB SSD por 730 h. |
+| Geração e embeddings | **~US$ 0,21**: Nova Lite a US$ 0,06/0,24 por milhão de tokens de entrada/saída (referência AWS para Ohio; conferir a região de execução) e Titan V2 a US$ 0,02/milhão. | **~US$ 0,47**: Gemini 2.5 Flash-Lite a US$ 0,10/0,40 por milhão de entrada/saída e Gemini Embedding a US$ 0,15/milhão de tokens. Tarifas globais de referência; confirme o endpoint e a região exigidos. |
+| Armazenamento, rede variável e monitoramento nativo | **US$ 10–25** de reserva para S3, logs, LCU, IPv4 público, tráfego e backups adicionais de baixo volume. | **US$ 5–15** de reserva para Cloud Storage, logs, tráfego e backups adicionais de baixo volume. |
+| Langfuse Cloud | **US$ 0 no Hobby** se volume e requisitos couberem no plano; Core tem base de **US$ 29**, mais eventual excedente. | Mesma premissa. |
+| **Faixa inicial de infraestrutura e SaaS, com Hobby** | **~US$ 115–150/mês** | **~US$ 60–70/mês** |
+
+Os perfis de execução são diferentes por desenho; o exemplo não prova que uma nuvem seja mais barata para a mesma capacidade. Não inclui alta disponibilidade, índice vetorial dedicado, ambientes extras, WAF, IdP pago, OCR, avaliações com outro modelo ou trabalho humano. Cada trace, observação e score pode consumir unidades do Langfuse; não dimensionar o plano apenas pelo número de perguntas. Para on-premises, trocar o SaaS por uma conta de capacidade local: compute, disco, backups, rede e horas de operação do próprio Langfuse.
+
+#### Esforço de implementação e operação
+
+| Entrega do primeiro piloto, numa nuvem | Faixa inicial |
+| --- | ---: |
+| Terraform, IAM/rede, segredos, CI e deploy isolado | 16–28 h |
+| Adaptadores PostgreSQL/`pgvector` e modelos, autenticação e testes de isolamento | 24–40 h |
+| Tracing e painéis, teste com PDF sintético, runbook e primeira calibração de custos | 12–20 h |
+| **Total único estimado** | **52–88 h** |
+
+**Custo único = horas × valor-hora.** A US$ 60/h, só como exemplo de cálculo, seriam **US$ 3.120–5.280** para o primeiro piloto. A segunda nuvem deve ser estimada à parte: reutiliza testes e interfaces, não a configuração de rede e IAM. Reservar **3–6 h/mês** de operação inicial para revisar relatórios, alertas, retenção e incidentes leves; isso é mão de obra separada das faturas de nuvem. As faixas são hipóteses, não esforço medido nem SLA.
+
+**Controle mensal:** criar orçamentos e alertas de custo por ambiente; alertas não são um teto de gasto. Para limitar consumo, definir cotas de upload e chamadas, tamanho de contexto, limites de concorrência, máximos de instâncias e retenção de logs/traces. Acompanhar **custo por resposta bem-sucedida** e **custo de ingestão por PDF**, separando custo fixo do variável. Revisar o estimado contra a fatura e a telemetria depois do primeiro ciclo.
+
+**Referências de preços:** [AWS Fargate/ALB/NAT](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html), [RDS PostgreSQL](https://aws.amazon.com/rds/postgresql/pricing/), [Bedrock](https://aws.amazon.com/bedrock/pricing/), [referência Nova Lite](https://aws.amazon.com/blogs/machine-learning/effective-cost-optimization-strategies-for-amazon-bedrock/), [Cloud Run](https://cloud.google.com/run/pricing), [Cloud SQL](https://cloud.google.com/sql/pricing), [modelos Google](https://cloud.google.com/model-garden/pricing) e [Langfuse](https://langfuse.com/pricing).
+
 ### Recomendações para um primeiro piloto
 
 - **AWS:** ECS/Fargate + RDS PostgreSQL com `pgvector` + S3 + Bedrock + Langfuse Cloud.
