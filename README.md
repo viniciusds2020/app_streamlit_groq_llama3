@@ -94,6 +94,35 @@ No caminho com índice dedicado, os IDs localizam os trechos, mas não autorizam
 - **Langfuse Cloud é SaaS:** criar um projeto por ambiente, configurar `LANGFUSE_BASE_URL` com o endpoint HTTPS da região escolhida e injetar as duas chaves pelo gerenciador de segredos. Correlacionar o ID da requisição com `rag.answer`, registrando metadados sanitizados. Os trechos usados na resposta vão ao provedor de geração, não ao trace. Confirmar residência dos dados e regras de saída de rede, já que o Langfuse Cloud é um serviço externo. Não reutilizar chaves da instância local. Se a política exigir manter o tracing na conta ou no projeto do cliente, o Langfuse tem opções self-hosted **na própria nuvem** via Terraform para [AWS](https://langfuse.com/self-hosting/deployment/aws) e [GCP](https://langfuse.com/self-hosting/deployment/gcp). É uma opção diferente do SaaS: acrescenta infraestrutura e operação.
 - **Escala e segurança:** adicionar autenticação e autorização por sessão/documento, tirar estado e locks do processo, e coordenar ingestão, reindexação e expiração com operações idempotentes. Para uploads longos, mover a ingestão pra um worker com fila (**SQS** na AWS ou **Pub/Sub** no GCP). Usar concorrência e limites de upload explícitos. Não publicar o código local como está.
 
+### Segurança: identidade, acesso aos PDFs e operação
+
+**Status:** controles propostos para o piloto autenticado. A API local atual não implementa este modelo. O token de sessão do RAG identifica uma sessão, não substitui a identidade do usuário.
+
+#### 1. Quem entra e quem pode chamar a API
+
+| Fronteira | AWS | Google Cloud |
+| --- | --- | --- |
+| **Usuário → Streamlit** | HTTPS no Application Load Balancer com login via Cognito ou provedor OIDC corporativo. As tarefas do Streamlit aceitam tráfego só do balanceador. Se a interface usar as claims encaminhadas pelo ALB, validar a assinatura e o ARN do balanceador esperado; não confiar em cabeçalhos fornecidos pelo navegador. | Login OIDC via Identity Platform ou provedor corporativo. O Streamlit controla a sessão do usuário; a identidade da conta de serviço não é a identidade da pessoa. |
+| **Streamlit → FastAPI** | FastAPI em serviço privado; Security Groups limitam o acesso ao caminho interno da interface. O Streamlit encaminha o token de acesso do usuário destinado à API. A restrição de rede é uma camada adicional, não uma autorização de documentos. | FastAPI no Cloud Run sem invocação pública. Só a conta de serviço do Streamlit recebe `roles/run.invoker` nesse serviço. Ela usa um token de identidade do Google em `X-Serverless-Authorization`; o token de acesso do usuário fica separado em `Authorization` e é validado pela aplicação. |
+
+Em ambos os casos, a API verifica assinatura, emissor, validade e destinatário do token conforme o provedor, além do tipo e dos escopos exigidos. Deriva o usuário e sua organização a partir da identidade validada e das permissões armazenadas, nunca de um ID informado livremente pelo cliente. Se a UI usar cookies de sessão, configurá-los com `Secure` e `HttpOnly` e aplicar proteção contra CSRF nas operações que alteram dados.
+
+#### 2. Qual usuário pode ver qual dado
+
+- **Negar por padrão.** Vincular sessão, documento, trecho e histórico a uma organização e ao proprietário ou grupo autorizado. Validar permissão em upload, consulta, leitura e exclusão. Separar papéis de leitor, editor e administrador; ser administrador de uma organização não dá acesso a outras.
+- **Filtrar antes da busca e revalidar antes da geração.** Com `pgvector`, aplicar o escopo na consulta PostgreSQL. Com índice dedicado, enviar filtros derivados no servidor e usar os IDs retornados apenas como referências. A API revalida permissões no PostgreSQL antes de buscar o texto. Não enviar ao modelo trechos, títulos ou páginas fora do escopo.
+- **Usar RLS como segunda camada.** Propor políticas de acesso por linha no PostgreSQL para tabelas com dados de usuários. A função usada pela aplicação não deve ser dona das tabelas, superusuária ou ter `BYPASSRLS`. Em conexões reutilizadas, manter o contexto de autorização limitado à transação.
+
+#### 3. Como proteger documentos, credenciais e traces
+
+- **Dados e upload:** buckets e bancos privados, TLS e criptografia em repouso. Validar tamanho e estrutura do PDF, limitar tempo e recursos do parser e aplicar cotas por usuário ou organização. Definir prazo de retenção e excluir o PDF, os trechos, os vetores e o histórico associado conforme a política do piloto.
+- **Credenciais e rede:** usar papéis IAM de tarefa na AWS ou contas de serviço no GCP, separados por componente e com permissões mínimas. Guardar chaves do Langfuse e outros segredos só no gerenciador de segredos, com rotação. Restringir a saída aos serviços usados e separar ambientes e dados de clientes.
+- **Modelo e observabilidade:** tratar o texto do PDF como dado, não como instrução para o sistema. Enviar ao provedor do modelo apenas os trechos autorizados e necessários. No Langfuse Cloud, registrar ID da requisição, tempos e códigos de resultado, sem PDF, perguntas, respostas ou tokens. Registrar alterações de permissão e exclusões em auditoria separada, com acesso restrito.
+
+**Critérios de aceite do piloto:** requisição sem credencial ou com token inválido é recusada; a identidade do serviço não concede acesso a PDFs; dois usuários de organizações diferentes não leem sessões ou documentos um do outro; retirar uma permissão bloqueia novas consultas; e logs e traces do teste não contêm nomes de arquivos, conteúdo ou segredos.
+
+**Referências:** [Autenticação no ALB](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html), [validação de tokens Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html), [chamadas autenticadas no Cloud Run](https://docs.cloud.google.com/run/docs/authenticating/service-to-service) e [Row-Level Security no PostgreSQL](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+
 ### Recomendações para um primeiro piloto
 
 - **AWS:** ECS/Fargate + RDS PostgreSQL com `pgvector` + S3 + Bedrock + Langfuse Cloud.
