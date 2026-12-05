@@ -103,7 +103,7 @@ No caminho com índice dedicado, os IDs localizam os trechos, mas não autorizam
 | Fronteira | AWS | Google Cloud |
 | --- | --- | --- |
 | **Usuário → Streamlit** | HTTPS no Application Load Balancer com login via Cognito ou provedor OIDC corporativo. As tarefas do Streamlit aceitam tráfego só do balanceador. Se a interface usar as claims encaminhadas pelo ALB, validar a assinatura e o ARN do balanceador esperado; não confiar em cabeçalhos fornecidos pelo navegador. | Login OIDC via Identity Platform ou provedor corporativo. O Streamlit controla a sessão do usuário; a identidade da conta de serviço não é a identidade da pessoa. |
-| **Streamlit → FastAPI** | FastAPI em serviço privado; Security Groups limitam o acesso ao caminho interno da interface. O Streamlit encaminha o token de acesso do usuário destinado à API. A restrição de rede é uma camada adicional, não uma autorização de documentos. | FastAPI no Cloud Run sem invocação pública. Só a conta de serviço do Streamlit recebe `roles/run.invoker` nesse serviço. Ela usa um token de identidade do Google em `X-Serverless-Authorization`; o token de acesso do usuário fica separado em `Authorization` e é validado pela aplicação. |
+| **Streamlit → FastAPI** | FastAPI em serviço privado; Security Groups limitam o acesso ao caminho interno da interface. O Streamlit encaminha o token de acesso do usuário destinado à API. A restrição de rede é uma camada adicional, não uma autorização de documentos. | FastAPI no Cloud Run sem invocação pública. Só a conta de serviço do Streamlit recebe `roles/run.invoker` nesse serviço. Ela usa um token de identidade do Google em `X-Serverless-Authorization`; a credencial do usuário fica em `Authorization` (por exemplo, ID token do Identity Platform) e é validada pela aplicação. |
 
 Em ambos os casos, a API verifica assinatura, emissor, validade e destinatário do token conforme o provedor, além do tipo e dos escopos exigidos. Deriva o usuário e sua organização a partir da identidade validada e das permissões armazenadas, nunca de um ID informado livremente pelo cliente. Se a UI usar cookies de sessão, configurá-los com `Secure` e `HttpOnly` e aplicar proteção contra CSRF nas operações que alteram dados.
 
@@ -111,7 +111,7 @@ Em ambos os casos, a API verifica assinatura, emissor, validade e destinatário 
 
 - **Negar por padrão.** Vincular sessão, documento, trecho e histórico a uma organização e ao proprietário ou grupo autorizado. Validar permissão em upload, consulta, leitura e exclusão. Separar papéis de leitor, editor e administrador; ser administrador de uma organização não dá acesso a outras.
 - **Filtrar antes da busca e revalidar antes da geração.** Com `pgvector`, aplicar o escopo na consulta PostgreSQL. Com índice dedicado, enviar filtros derivados no servidor e usar os IDs retornados apenas como referências. A API revalida permissões no PostgreSQL antes de buscar o texto. Não enviar ao modelo trechos, títulos ou páginas fora do escopo.
-- **Usar RLS como segunda camada.** Propor políticas de acesso por linha no PostgreSQL para tabelas com dados de usuários. A função usada pela aplicação não deve ser dona das tabelas, superusuária ou ter `BYPASSRLS`. Em conexões reutilizadas, manter o contexto de autorização limitado à transação.
+- **Usar RLS como segunda camada.** Propor políticas de acesso por linha no PostgreSQL para tabelas com dados de usuários. O papel de banco usado pela aplicação não deve ser dono das tabelas, superusuária ou ter `BYPASSRLS`. Em conexões reutilizadas, manter o contexto de autorização limitado à transação.
 
 #### 3. Como proteger documentos, credenciais e traces
 
@@ -121,7 +121,7 @@ Em ambos os casos, a API verifica assinatura, emissor, validade e destinatário 
 
 **Critérios de aceite do piloto:** requisição sem credencial ou com token inválido é recusada; a identidade do serviço não concede acesso a PDFs; dois usuários de organizações diferentes não leem sessões ou documentos um do outro; retirar uma permissão bloqueia novas consultas; e logs e traces do teste não contêm nomes de arquivos, conteúdo ou segredos.
 
-**Referências:** [Autenticação no ALB](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html), [validação de tokens Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html), [chamadas autenticadas no Cloud Run](https://docs.cloud.google.com/run/docs/authenticating/service-to-service) e [Row-Level Security no PostgreSQL](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+**Referências:** [Autenticação no ALB](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html), [validação de tokens Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html), [chamadas autenticadas no Cloud Run](https://docs.cloud.google.com/run/docs/authenticating/service-to-service) [validação do ID token do usuário](https://firebase.google.com/docs/auth/admin/verify-id-tokens) e [Row-Level Security no PostgreSQL](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
 
 ### Recomendações para um primeiro piloto
 
