@@ -42,19 +42,37 @@ A aplicação mostra páginas recuperadas, que não devem ser confundidas com ci
 
 **Status:** o código atual é o protótipo local: Streamlit, FastAPI, DuckDB, Qdrant, FastEmbed e Groq, com Langfuse opcional. As duas arquiteturas abaixo são propostas de evolução, não implantações prontas ou testadas na nuvem. Em ambas, a aplicação, os dados e os modelos ficam na nuvem, e o tracing vai para **Langfuse Cloud**, sem depender do Docker ou do computador do desenvolvedor.
 
+### Fluxo 1: ingestão do PDF
+
 ```mermaid
 flowchart LR
-    U["Usuário autenticado"] --> UI["Streamlit"]
-    UI --> API["FastAPI"]
-    API --> OBJ["S3 / Cloud Storage<br/>PDF com expiração"]
-    API --> DB["PostgreSQL gerenciado<br/>sessões, metadados e histórico"]
-    API --> EMB["Bedrock / Vertex AI<br/>embeddings"]
-    EMB --> VEC["pgvector ou índice vetorial gerenciado"]
-    API --> VEC
-    VEC -->|"IDs e páginas dos trechos"| API
-    API -->|"Pergunta e trechos selecionados"| GEN["Bedrock / Gemini no Vertex AI<br/>geração"]
-    API -. "metadados de execução" .-> LF["Langfuse Cloud"]
+    U["Usuário autenticado no Streamlit"] -->|"Envia o PDF"| API["FastAPI valida acesso e arquivo"]
+    API -->|"Guarda o PDF privado com expiração"| OBJ["S3 / Cloud Storage"]
+    API --> EXT["Extrai texto e divide por página e trecho"]
+    EXT -->|"Texto, página, IDs e versão"| PG["PostgreSQL gerenciado"]
+    EXT -->|"Texto dos trechos"| EMB["Titan no Bedrock / Gemini Embedding no Vertex AI"]
+    EMB -->|"Piloto: vetores ligados aos trechos"| PG
+    EMB -.->|"Alternativa: vetores, IDs, páginas e filtros"| IDX["OpenSearch / Vector Search"]
 ```
+
+O PostgreSQL é a fonte dos trechos. No piloto, `pgvector` guarda os vetores no mesmo banco. Se a busca usar um índice dedicado, esse índice recebe os vetores e suas referências; o texto permanece no PostgreSQL. Escolha um caminho vetorial por implantação, não os dois.
+
+### Fluxo 2: pergunta e resposta
+
+```mermaid
+flowchart LR
+    U["Usuário no Streamlit"] -->|"Envia a pergunta"| API["FastAPI valida a sessão e os documentos permitidos"]
+    API -->|"Gera o vetor da pergunta"| EMB["Mesmo modelo e dimensão da ingestão"]
+    EMB -->|"Vetor e filtros autorizados"| BUSCA{"Onde buscar?"}
+    BUSCA -->|"Piloto: similaridade com pgvector"| PG["PostgreSQL retorna trechos autorizados"]
+    BUSCA -->|"Índice dedicado: consulta filtrada"| IDX["OpenSearch / Vector Search"]
+    IDX -->|"Retorna IDs e páginas; a API revalida o acesso"| PG
+    PG -->|"A API envia a pergunta e os trechos selecionados"| LLM["Bedrock Converse / Gemini no Vertex AI"]
+    LLM -->|"A API devolve a resposta e as páginas recuperadas"| U
+    API -.->|"rag.answer: ID, duração e outros metadados"| LF["Langfuse Cloud"]
+```
+
+No caminho com índice dedicado, os IDs localizam os trechos, mas não autorizam a leitura. A API confere o acesso no PostgreSQL antes de recuperar o texto e enviá-lo ao modelo. O trace não recebe o texto do PDF, a pergunta nem a resposta.
 
 ### Equivalentes por camada
 
