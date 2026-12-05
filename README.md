@@ -224,6 +224,34 @@ Referências: [estrutura de módulos](https://developer.hashicorp.com/terraform/
 
 **Como recalcular:** replicar as quantidades acima no [AWS Pricing Calculator](https://calculator.aws/) e no [Google Cloud Pricing Calculator](https://cloud.google.com/products/calculator), selecionando as regiões de São Paulo. Conferir [RDS](https://aws.amazon.com/rds/postgresql/pricing/), [Cloud SQL](https://cloud.google.com/sql/pricing), [Cloud Run](https://cloud.google.com/run/pricing) e [Langfuse](https://langfuse.com/pricing) nas tabelas oficiais; confirmar preços de modelos e disponibilidade no endpoint escolhido. Durante o piloto, acompanhar custo por resposta bem-sucedida e por PDF, separar custo fixo do variável e revisar após a primeira fatura. Alertas de orçamento não desligam recursos nem limitam chamadas automaticamente.
 
+### Requisitos e critérios de aceite
+
+**Metas iniciais propostas, não medidas e sem compromisso de SLA.** Usar o mesmo conjunto de PDFs sintéticos e de perguntas, o mesmo volume e a mesma janela de medição nos dois pilotos. Se os modelos forem diferentes, registrar o modelo e a versão em cada resultado. A referência de capacidade é a mesma de FinOps: 100 PDFs e 1.000 perguntas por mês.
+
+| Critério | Meta inicial e evidência esperada |
+| --- | --- |
+| **Capacidade e latência** | Simular até duas perguntas simultâneas. Em pelo menos 100 execuções bem-sucedidas, medir o p95 do envio na interface até a resposta completa; alvo inicial de até **8 s**. Reportar falhas e partidas frias separadamente. Medir também tempo de upload até índice consultável; alvo de **90 s** para um PDF sintético com até 30 páginas de texto e dentro do limite de tamanho. |
+| **Recuperação e qualidade** | Em pelo menos 30 perguntas respondíveis com páginas de referência, a página esperada deve estar entre as cinco primeiras em **pelo menos 90%** dos casos. Revisar se a resposta está apoiada nos trechos corretos e reportar essa taxa separadamente. Usar outro conjunto de perguntas sem resposta no PDF para validar que o sistema admite a falta de evidência. |
+| **Segurança e residência** | Não pode haver acesso cruzado entre usuários/organizações nos testes de isolamento e revogação. Registrar região de PDFs, banco, backups, processamento de modelos e traces; se residência no Brasil for obrigatória, não aprovar destinos não autorizados. |
+| **Operação e custo** | Correlacionar uma resposta e uma falha simulada ao respectivo trace ou log pelo ID da requisição, sem conteúdo ou credenciais. Registrar custo observado por PDF indexado e por resposta bem-sucedida, distinguindo custo fixo, variável e faixas estimadas em FinOps. |
+| **Recuperação** | Demonstrar restauração em ambiente separado. Metas iniciais: **RPO de até 24 h** (perda máxima tolerada de dados) e **RTO de até 4 h** (prazo para restabelecer o serviço), medidas no exercício de restauração, não presumidas porque há backups. |
+
+**Regra de decisão AWS × GCP:** primeiro eliminar qualquer opção que não cumpra os requisitos obrigatórios de segurança e residência. Entre as opções elegíveis, comparar qualidade da recuperação, p95 de resposta, custo observado e horas de operação. Registrar cenário, configuração, resultado e link da evidência em um resumo por nuvem. Até executar os testes, marcar os resultados como **pendentes**, não como aprovados.
+
+### Falhas, recuperação e continuidade
+
+| Situação | Comportamento esperado no piloto |
+| --- | --- |
+| **O PDF não sustenta uma resposta** | Informar que faltou evidência. Não inventar uma resposta nem apresentar páginas recuperadas como prova de uma afirmação que não está no documento. |
+| **Modelo indisponível ou com timeout** | Encerrar dentro do limite configurado, com poucas retentativas apenas em erros transitórios. Informar que a resposta não pôde ser gerada e registrar o ID da requisição. Não trocar automaticamente de provedor ou região. |
+| **Banco, índice ou autorização indisponível** | Recusar a consulta sem liberar dados fora do escopo. Não usar cache de outro usuário nem pular a checagem de acesso. |
+| **Falha durante a ingestão** | Distinguir documento recebido, em processamento, pronto e com falha. Não publicar índice parcial; manter a última versão válida, se houver. Reexecutar com a mesma identidade de documento/versão para não duplicar registros. |
+| **Langfuse indisponível** | O caminho de resposta não depende da entrega do trace. Registrar a falha de exportação nos logs de infraestrutura, sem conteúdo sensível, e alertar se a falta de telemetria persistir. |
+
+**Como recuperar:** recriar a infraestrutura a partir do Terraform e restaurar PostgreSQL e objetos de um ponto compatível. Com `pgvector`, conferir se os vetores restaurados correspondem à versão dos trechos; com índice dedicado, reconstruir o índice a partir do material autorizado restaurado. Se for necessário reembutir, usar a versão e a dimensão de embeddings documentadas. Não reativar documentos excluídos nem permissões revogadas depois da data do backup. Validar a consulta sintética, os testes de isolamento e os tempos de recuperação antes de voltar a servir tráfego.
+
+**Como voltar de uma versão:** implantar a imagem anterior por tag imutável ou digest, com migrações de banco compatíveis com essa versão. Se não houver compatibilidade, decidir entre corrigir e avançar ou restaurar de acordo com o teste de recuperação; não assumir que reverter a imagem desfaz a migração. Os procedimentos operacionais detalhados e seus responsáveis ficam em um runbook a preparar antes do piloto.
+
 ### Recomendações para um primeiro piloto
 
 - **AWS:** ECS/Fargate + RDS PostgreSQL com `pgvector` + S3 + Bedrock + Langfuse Cloud.
