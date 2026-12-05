@@ -38,44 +38,52 @@ Por padrão, o Qdrant grava em `data/qdrant` e o DuckDB em `data/rag.duckdb`. Pa
 
 A aplicação mostra páginas recuperadas, que não devem ser confundidas com citações verificadas de cada afirmação. PDFs digitalizados sem camada de texto exigem OCR, ainda fora do escopo.
 
-## AWS e Google Cloud: arquiteturas-alvo
+## Arquiteturas propostas: 100% na nuvem em AWS e Google Cloud
 
-**Status:** este repositório implementa a execução local. As opções abaixo são propostas de implantação, não ambientes publicados ou validados. Não basta colocar o código atual em um contêiner: a API ainda não autentica usuários e mantém estado e controles de concorrência no processo local.
+**Status:** o código atual é o protótipo local: Streamlit, FastAPI, DuckDB, Qdrant, FastEmbed e Groq, com Langfuse opcional. As duas arquiteturas abaixo são propostas de evolução, não implantações prontas ou testadas na nuvem. Em ambas, a aplicação, os dados e os modelos ficam na nuvem, e o tracing vai para **Langfuse Cloud**, sem depender do Docker ou do computador do desenvolvedor.
 
 ```mermaid
 flowchart LR
     U["Usuário autenticado"] --> UI["Streamlit"]
     UI --> API["FastAPI"]
-    API --> Q["Qdrant remoto<br/>trechos e vetores"]
-    API --> DB["PostgreSQL<br/>sessões, metadados e histórico"]
-    API -. "PDF original, se houver retenção" .-> OBJ["S3 / Cloud Storage"]
-    API --> LLM["Groq<br/>geração a partir dos trechos recuperados"]
-    API -. "metadados de tracing" .-> LF["Langfuse"]
+    API --> OBJ["S3 / Cloud Storage<br/>PDF com expiração"]
+    API --> DB["PostgreSQL gerenciado<br/>sessões, metadados e histórico"]
+    API --> EMB["Bedrock / Vertex AI<br/>embeddings"]
+    EMB --> VEC["pgvector ou índice vetorial gerenciado"]
+    API --> VEC
+    VEC -->|"IDs e páginas dos trechos"| API
+    API -->|"Pergunta e trechos selecionados"| GEN["Bedrock / Gemini no Vertex AI<br/>geração"]
+    API -. "metadados de execução" .-> LF["Langfuse Cloud"]
 ```
 
-| Camada | AWS | Google Cloud |
+### Equivalentes por camada
+
+| Componente atual | Arquitetura AWS | Arquitetura Google Cloud |
 | --- | --- | --- |
-| Aplicação | Imagens no Amazon ECR; Streamlit e FastAPI em serviços distintos no Amazon ECS com Fargate. Entrada HTTPS autenticada no Application Load Balancer; API acessível apenas pela rede interna. | Imagens no Artifact Registry; Streamlit e FastAPI em serviços distintos no Cloud Run. Entrada da interface protegida por identidade; a conta de serviço do Streamlit invoca a API não pública com um token de identidade. |
-| Sessões e histórico | Amazon RDS for PostgreSQL. | Cloud SQL for PostgreSQL. |
-| PDF original, se necessário | Bucket S3 privado, com política de expiração. | Bucket Cloud Storage privado, com política de expiração. |
-| Trechos e vetores | Qdrant remoto, gerenciado ou operado em rede privada. | Qdrant remoto, gerenciado ou operado em rede privada. |
-| Segredos e operação | AWS Secrets Manager e papéis IAM por serviço; logs no CloudWatch e traces no Langfuse. | Secret Manager e contas de serviço por componente; logs no Cloud Logging e traces no Langfuse. |
+| **Streamlit + FastAPI** | Imagens no **Amazon ECR**; serviços separados em **ECS com Fargate**. Entrada HTTPS autenticada por **Application Load Balancer**; FastAPI em rede privada, acessível pelo serviço de interface. | Imagens no **Artifact Registry**; serviços separados no **Cloud Run**. Interface com acesso protegido; a conta de serviço da interface chama a API não pública com token de identidade. |
+| **DuckDB: sessões, metadados e histórico** | **Amazon RDS for PostgreSQL**; **Aurora PostgreSQL** como alternativa quando os requisitos de disponibilidade e escala justificarem. | **Cloud SQL for PostgreSQL**; **AlloyDB for PostgreSQL** como alternativa quando a carga justificar. |
+| **DuckDB: SQL analítico sobre arquivos** | **Athena** consultando Parquet no **S3**. Opcional, não substitui o banco de sessões. | **BigQuery** para análise, inclusive tabelas externas sobre Parquet no **Cloud Storage**. Opcional, não substitui o banco de sessões. |
+| **Qdrant: busca vetorial** | Começar com **pgvector no PostgreSQL gerenciado**. Avaliar **Amazon OpenSearch Serverless** se busca híbrida ou escala independente do banco forem prioridades. | Começar com **pgvector no PostgreSQL gerenciado**. Avaliar **Vertex AI Vector Search** se volume e latência justificarem um índice dedicado. |
+| **FastEmbed: embeddings** | **Amazon Bedrock**, por exemplo **Titan Text Embeddings V2**. Comparar com alternativas disponíveis usando perguntas e PDFs em português. | **Gemini Embedding no Vertex AI**. Fixar o modelo e a dimensão de saída, validados com a mesma amostra em português. |
+| **Groq: geração** | **Amazon Bedrock Runtime**, pela API **Converse**, com um modelo de geração compatível na região escolhida. | **Gemini no Vertex AI**, pela API de geração de conteúdo e com identidade da carga de trabalho. |
+| **Arquivo original** | **S3 privado**, com criptografia e política de expiração. | **Cloud Storage privado**, com criptografia e política de expiração. |
+| **Chaves, logs e tracing** | **AWS Secrets Manager**, papéis IAM por serviço e **CloudWatch**. Traces de RAG no **Langfuse Cloud**. | **Secret Manager**, contas de serviço por componente e **Cloud Logging**. Traces de RAG no **Langfuse Cloud**. |
 
-Referências: [ECS com Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html), [contrato de execução do Cloud Run](https://docs.cloud.google.com/run/docs/container-contract) e [Qdrant gerenciado](https://qdrant.tech/documentation/managed-cloud/).
+### Decisões de arquitetura
 
-### O que reutilizar e o que implementar
+- **Começar simples:** usar um PostgreSQL gerenciado com tabelas de documentos, trechos, sessões e histórico, e `pgvector` no mesmo banco. Reavaliar com latência p95, qualidade da recuperação, volume de vetores e custo. Em um índice dedicado, guardar vetores, identificadores, páginas e os campos necessários para filtrar por usuário/documento; a API carrega os trechos autorizados da fonte de dados. Excluir um documento também deve remover seus trechos, vetores e referências.
+- **Embeddings e geração são diferentes:** FastAPI passa a chamar duas APIs gerenciadas, sem hospedar servidor de modelo próprio. Trocar FastEmbed por Titan ou Gemini Embedding exige gerar novos vetores e reindexar o acervo; não reutilizar os vetores antigos. Manter versão, dimensão e métrica de similaridade junto à configuração do índice.
+- **Langfuse Cloud é SaaS:** criar um projeto por ambiente, configurar `LANGFUSE_BASE_URL` com o endpoint HTTPS da região escolhida e injetar as duas chaves pelo gerenciador de segredos. Correlacionar o ID da requisição com `rag.answer`, registrando metadados sanitizados. Os trechos usados na resposta vão ao provedor de geração, não ao trace. Confirmar residência dos dados e regras de saída de rede, já que o Langfuse Cloud é um serviço externo. Não reutilizar chaves da instância local. Se a política exigir manter o tracing na conta ou no projeto do cliente, o Langfuse tem opções self-hosted **na própria nuvem** via Terraform para [AWS](https://langfuse.com/self-hosting/deployment/aws) e [GCP](https://langfuse.com/self-hosting/deployment/gcp). É uma opção diferente do SaaS: acrescenta infraestrutura e operação.
+- **Escala e segurança:** adicionar autenticação e autorização por sessão/documento, tirar estado e locks do processo, e coordenar ingestão, reindexação e expiração com operações idempotentes. Para uploads longos, mover a ingestão pra um worker com fila (**SQS** na AWS ou **Pub/Sub** no GCP). Usar concorrência e limites de upload explícitos. Não publicar o código local como está.
 
-- **Reutilizar:** o código já aceita Qdrant remoto por `QDRANT_URL` e `QDRANT_API_KEY`. FastEmbed continua rodando na API, e a Groq continua como provedor de geração. Configure saída HTTPS para os serviços usados. Os trechos recuperados usados para responder vão para a Groq; não confundir isso com a telemetria do Langfuse, que não inclui o conteúdo neste projeto.
-- **Implementar antes de atender usuários ou escalar:** autenticação e autorização por sessão/documento; adaptador PostgreSQL no lugar do DuckDB; e coordenação de reindexação e limpeza entre réplicas. O DuckDB segue como opção local, não como banco compartilhado por contêineres. S3 e Cloud Storage são opcionais: o código atual não guarda o PDF original. Se a retenção for necessária, implemente o upload e a exclusão também para trechos, vetores e histórico.
-- **Configurar observabilidade:** apontar `LANGFUSE_BASE_URL` para uma instância acessível pela API, com chaves no gerenciador de segredos. O Langfuse local em `localhost:3000` não fica acessível às réplicas na nuvem. Correlacionar o ID da requisição da FastAPI com `rag.answer`, sem enviar texto do documento, pergunta ou resposta ao trace.
+### Recomendações para um primeiro piloto
 
-### Como validar um piloto
+- **AWS:** ECS/Fargate + RDS PostgreSQL com `pgvector` + S3 + Bedrock + Langfuse Cloud.
+- **GCP:** Cloud Run + Cloud SQL PostgreSQL com `pgvector` + Cloud Storage + Vertex AI (Gemini e Gemini Embedding) + Langfuse Cloud.
 
-1. Em ambiente isolado, fazer upload de um PDF sintético, perguntar algo com resposta conhecida e conferir a página recuperada. Correlacionar o ID da requisição com o trace `rag.answer`.
-2. Substituir uma instância da API e confirmar que sessões e vetores continuam disponíveis; testar também que um usuário não consegue ler a sessão de outro.
-3. Verificar limites de upload, retenção e exclusão. Medir latência p95 e tempo de inicialização antes de aumentar réplicas.
+Em cada piloto: carregar um PDF sintético, fazer uma pergunta com resposta conhecida, validar a página recuperada e localizar `rag.answer` no Langfuse Cloud. Depois, testar isolamento entre usuários, substituição de uma instância sem perder sessão e exclusão do PDF e dos derivados. Só registrar o piloto como validado quando essas evidências passarem.
 
-**Por onde começar:** Cloud Run é um bom primeiro piloto se a prioridade for demonstrar contêineres stateless com pouca operação. ECS/Fargate é uma alternativa quando a rede e os serviços do cliente já estão na AWS. Em ambos os casos, o investimento principal é tornar o estado e os limites independentes do processo, não trocar de provedor de modelo.
+**Referências:** [ECS/Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html), [opções vetoriais AWS](https://docs.aws.amazon.com/decision-guides/latest/decision-guides/vector-database-guide.html), [Cloud Run](https://docs.cloud.google.com/run/docs/container-contract), [Cloud SQL para RAG](https://docs.cloud.google.com/sql/docs/postgres/ai-overview), [Vector Search para RAG](https://docs.cloud.google.com/architecture/gen-ai-rag-vertex-ai-vector-search) e [tracing com Langfuse Cloud](https://langfuse.com/docs/observability/get-started).
 
 ## Testes
 
