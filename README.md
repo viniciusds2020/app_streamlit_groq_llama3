@@ -172,7 +172,35 @@ infra/
 - **Entrega:** PR roda `terraform fmt -check` e `terraform validate`. Rodar `plan` apenas em execução confiável, com credenciais temporárias via OIDC/federação. Fixar versões dos provedores e versionar o lockfile. Revisar mudanças e exigir aprovação antes de `apply`; não publicar planos brutos. Bedrock e Vertex AI usam identidades da carga. Valores das chaves do Langfuse são cadastrados fora do Terraform e referenciados pela aplicação.
 - **Ciclo dos dados:** aplicar infraestrutura, rodar migração PostgreSQL separadamente, subir imagens versionadas e validar login, isolamento e trace. Proteger banco e buckets contra exclusão acidental; revisar backups e separar o procedimento de desligar o piloto do de excluir dados e recursos.
 
-Referências: [Terraform S3](https://developer.hashicorp.com/terraform/language/backend/s3) e [Terraform GCS](https://developer.hashicorp.com/terraform/language/backend/gcs).
+#### Divisão arquivo por arquivo
+
+**Em cada root de piloto** (`infra/live/aws/sa-east-1/pilot/` e `infra/live/gcp/southamerica-east1/pilot/`):
+
+| Arquivo | Responsabilidade |
+| --- | --- |
+| `backend.tf` | Configura o backend remoto daquele ambiente (S3 ou GCS), apontando para o bucket já criado no bootstrap. Sem credenciais no arquivo. |
+| `versions.tf` | Declara a versão mínima do Terraform e as restrições dos providers. Versionar o `.terraform.lock.hcl` gerado para cada root. |
+| `providers.tf` | Define a região e a conta/projeto do provedor. A autenticação vem da identidade da execução, não de chaves no arquivo. |
+| `main.tf` | Compõe `foundation`, `data`, `app` e `operations`, passando, por exemplo, a rede de `foundation` para `data` e os endpoints de `data` para `app`. |
+| `variables.tf` | Tipos, descrições e validações para região, ambiente, capacidade, retenção e orçamento. |
+| `locals.tf` | Convenções de nomes e tags/labels que se repetem dentro do root. Só criar se houver repetição. |
+| `terraform.tfvars.example` | Exemplo de entradas sem segredos: região, projeto/conta, ambiente, limites e orçamento em dólares. |
+| `outputs.tf` | Endpoints úteis e identificadores operacionais permitidos, sem retornar chaves, senhas ou tokens. |
+
+**Em cada módulo**, começar com `main.tf`, `variables.tf` e `outputs.tf` (e `versions.tf` quando declarar requisitos de provider). Se um módulo crescer, separar por assunto dentro da mesma pasta:
+
+| Módulo | Arquivos quando houver volume | O que contém |
+| --- | --- | --- |
+| `foundation/` | `network.tf`, `iam.tf` | VPC, sub-redes e identidades da aplicação/worker; não confundir com a identidade privilegiada do bootstrap. |
+| `data/` | `postgres.tf`, `objects.tf` | Banco, disco/backup, bucket de PDFs e ciclo de vida. Migração de esquema roda fora do Terraform. |
+| `app/` | `registry.tf`, `compute.tf`, `routing.tf` | ECR ou Artifact Registry, ECS ou Cloud Run, ingress e referências de segredos. |
+| `operations/` | `logging.tf`, `budgets.tf`, `alerts.tf` | Retenção de logs, orçamento e alertas de infraestrutura. Os painéis do Langfuse não fazem parte do piloto Terraform inicial. |
+
+**No bootstrap**, além dos arquivos comuns, usar `state.tf` para o bucket/criptografia/versionamento e `ci_identity.tf` para a federação do CI. O bootstrap tem execução e estado próprios: o root de piloto não cria nem controla o backend que usa.
+
+O Terraform lê os arquivos `.tf` de **uma pasta** como uma configuração única. Dividir arquivos melhora a leitura; não cria estados separados nem ordem de execução. Dependências vêm das referências entre recursos/módulos. Não versionar estados, planos, `.terraform/` ou arquivos de variáveis com segredos.
+
+Referências: [estrutura de módulos](https://developer.hashicorp.com/terraform/language/modules/develop/structure), [arquivos de configuração](https://developer.hashicorp.com/terraform/language/files), [Terraform S3](https://developer.hashicorp.com/terraform/language/backend/s3) e [Terraform GCS](https://developer.hashicorp.com/terraform/language/backend/gcs).
 
 ### FinOps: piloto em São Paulo (USD)
 
